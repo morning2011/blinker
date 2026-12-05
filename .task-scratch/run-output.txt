@@ -1,0 +1,102 @@
+
+==============================================================================
+## S0  send() fan-out aborts at first exception (ordered dispatch)
+==============================================================================
+send raised: RuntimeError boom from lifecycle observer
+call order observed: ['a', 'boom'] -> receiver b ran? False
+
+==============================================================================
+## S1  RuntimeError in receiver_connected: registration stays effective
+==============================================================================
+--- naive plugin-manager attempt 1 (same target object) ---
+connect outcome: raised RuntimeError
+exception: RuntimeError('connect-hook failed (not TypeError)')
+pair present after failed connect? True
+[bus1 after failed attempt 1]
+  receivers ids      : [132987714112544, 132987714113184]
+  _by_sender         : {0: [132987714112544, 132987714113184]}
+  _by_receiver       : {132987714112544: [0], 132987714113184: [0]}
+side effects so far: ['lc_before:target_observer', 'lc_after:SHOULD-NOT-RUN-IF-ORDER-ALLOW', 'lc_boom:side-effect-for:target_observer']
+--- subsequent delivery bus1.send('evt') ---
+target deliveries: ['evt']
+old subscriber deliveries: ['evt']
+observer side-effect subscription on other_bus deliveries: ['other-sender']
+--- naive retry attempt 2 (SAME observer object, as a careful manager would) ---
+connect outcome: raised RuntimeError
+pair present after retry? True
+[bus1 after retry]
+  receivers ids      : [132987714112544, 132987714113184]
+  _by_sender         : {0: [132987714112544, 132987714113184]}
+  _by_receiver       : {132987714112544: [0], 132987714113184: [0]}
+target deliveries after two connects + one send: ['evt', 'evt2'] (one entry per send expected => no duplicate dispatch)
+old subscriber deliveries: ['evt', 'evt2']
+lifecycle side-effect ledger (hook ran per connect attempt): ['lc_before:target_observer', 'lc_after:SHOULD-NOT-RUN-IF-ORDER-ALLOW', 'lc_boom:side-effect-for:target_observer', 'lc_before:target_observer', 'lc_after:SHOULD-NOT-RUN-IF-ORDER-ALLOW', 'lc_boom:side-effect-for:target_observer']
+
+==============================================================================
+## S2a  TypeError in receiver_connected triggers library disconnect()
+==============================================================================
+connect outcome: raised TypeError -> bad_signature_hook() got multiple values for argument 'receiver'
+pair present? False
+[bus2 after TypeError path]
+  receivers ids      : []
+  _by_sender         : {0: []}
+  _by_receiver       : {}
+receiver_disconnected notifications observed: [{'receiver': 't2', 'sender': ANY}]
+send after rollback -> results: []
+
+==============================================================================
+## S2b  ANY-rollback over-removes same receiver's sibling sender subscription
+==============================================================================
+pre-existing channel-A delivery before bad hook: ['channel-A']
+failed ANY connect outcome: raised TypeError
+shared pair for channel-A still present? False
+shared pair for ANY still present? False
+[bus2b after compensated failed ANY connect]
+  receivers ids      : []
+  _by_sender         : {'channel-A': [], 0: []}
+  _by_receiver       : {}
+channel-A deliveries after rollback: ['channel-A'] -> pre-existing subscription was DESTROYED
+
+==============================================================================
+## S2c  raising receiver_disconnected masks the connect error
+==============================================================================
+caller sees: RuntimeError - disconnect notification hook failed
+original TypeError preserved as __context__: TypeError
+pair present (map cleanup ran before the failing disconnect notify)? False
+
+==============================================================================
+## S3  Retry with fresh wrapper each time => orphan registration + duplicate delivery
+==============================================================================
+attempt 1 (obs1): raised RuntimeError | obs1 registered despite failure? True
+attempt 2 (obs2): returned function | obs2 registered? True
+distinct ids? True | receivers count: 2
+deliveries after send: ['plugin-observer', 'plugin-observer'] => business effect applied 2 times
+
+==============================================================================
+## S4  Callback-driven subscription mutations survive the outer failure
+==============================================================================
+connect raised: RuntimeError
+target4 registered (no rollback for RuntimeError)? True
+keeper still registered? False
+companion on other4 registered? True
+delivery log: ['target4-delivered', 'companion-delivered']
+=> keeper subscription stayed disconnected; companion stayed connected; target live
+
+==============================================================================
+## S5  Recovery pattern: isolated lifecycle dispatch + reconcile + stable retry
+==============================================================================
+manager result: {'ok': True, 'attempts': 1}
+lifecycle signal captured errors: [('toxic_hook', 'ValueError'), ('toxic_hook', 'ValueError')]
+pair registered? True
+deliveries (existing + good, each once): ['existing', 'good']
+manager audit: ['wiring APPLIED for <lambda>', 'wiring APPLIED for good_observer', 'attempt 1: connected cleanly']
+second drive result: {'ok': True, 'attempts': 1}
+deliveries after re-drive: ['existing', 'good', 'existing', 'good']
+wiring audit (idempotent hook effects): ['wiring APPLIED for <lambda>', 'wiring APPLIED for good_observer', 'attempt 1: connected cleanly', 'wiring deduped for good_observer', 'attempt 1: connected cleanly']
+unweakable result: {'ok': False, 'error': 'TypeError("cannot create weak reference to \'Unweakable\' object")', 'registered': False}
+unweakable pair present (must be False): False
+audit tail: ['wiring deduped for good_observer', 'attempt 1: connected cleanly', 'attempt 1: connect raised TypeError', 'attempt 2: connect raised TypeError']
+
+==============================================================================
+DONE
+==============================================================================
