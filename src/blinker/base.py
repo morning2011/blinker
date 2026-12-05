@@ -193,13 +193,18 @@ class Signal:
         """A context manager that temporarily disables the signal. No receivers
         will be called if the signal is sent, until the ``with`` block exits.
         Useful for tests.
+
+        Nested scopes restore the previous state layer by layer, so an
+        inner scope exiting (normally or via an exception) does not unmute
+        an enclosing scope.
         """
+        was_muted = self.is_muted
         self.is_muted = True
 
         try:
             yield None
         finally:
-            self.is_muted = False
+            self.is_muted = was_muted
 
     def send(
         self,
