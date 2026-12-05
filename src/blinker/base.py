@@ -32,10 +32,12 @@ class Signal:
 
     set_class: type[set[t.Any]] = set
     """The set class to use for tracking connected receivers and senders.
-    Python's ``set`` is unordered. If receivers must be dispatched in the order
-    they were connected, an ordered set implementation can be used.
 
     .. versionadded:: 1.7
+
+    .. deprecated:: 1.10
+        Receivers are always dispatched in the order they were connected.
+        This attribute no longer affects dispatch order.
     """
 
     @cached_property
@@ -77,10 +79,10 @@ class Signal:
         self.receivers: dict[
             t.Any, weakref.ref[c.Callable[..., t.Any]] | c.Callable[..., t.Any]
         ] = {}
-        """The map of connected receivers. Useful to quickly check if any
-        receivers are connected to the signal: ``if s.receivers:``. The
-        structure and data is not part of the public API, but checking its
-        boolean value is.
+        """The map of connected receivers, in the order they were connected.
+        Useful to quickly check if any receivers are connected to the signal:
+        ``if s.receivers:``. The structure and data is not part of the public
+        API, but checking its boolean value is.
         """
 
         self.is_muted: bool = False
@@ -217,8 +219,9 @@ class Signal:
         argument along with any extra keyword arguments. Return a list of
         ``(receiver, return value)`` tuples.
 
-        The order receivers are called is undefined, but can be influenced by
-        setting :attr:`set_class`.
+        Receivers are called in the order they were connected. Receivers
+        connected to :data:`ANY` and to a specific sender are interleaved in
+        connection order.
 
         If a receiver raises an exception, that exception will propagate up.
         This makes debugging straightforward, with an assumption that correctly
@@ -230,6 +233,10 @@ class Signal:
             coroutines to turn them into sync callables. For example, could run
             the receiver with an event loop.
         :param kwargs: Extra keyword arguments to pass to each receiver.
+
+        .. versionchanged:: 1.10
+            Receivers are called in connection order rather than an arbitrary
+            order.
 
         .. versionchanged:: 1.7
             Added the ``_async_wrapper`` argument.
@@ -268,8 +275,9 @@ class Signal:
         argument along with any extra keyword arguments. Return a list of
         ``(receiver, return value)`` tuples.
 
-        The order receivers are called is undefined, but can be influenced by
-        setting :attr:`set_class`.
+        Receivers are called in the order they were connected. Receivers
+        connected to :data:`ANY` and to a specific sender are interleaved in
+        connection order.
 
         If a receiver raises an exception, that exception will propagate up.
         This makes debugging straightforward, with an assumption that correctly
@@ -281,6 +289,10 @@ class Signal:
             callables to turn them into async coroutines. For example,
             could call the receiver in a thread.
         :param kwargs: Extra keyword arguments to pass to each receiver.
+
+        .. versionchanged:: 1.10
+            Receivers are called in connection order rather than an arbitrary
+            order.
 
         .. versionadded:: 1.7
         """
@@ -330,8 +342,18 @@ class Signal:
         to be called for :data:`ANY`. Weakly referenced receivers that are not
         live will be disconnected and skipped.
 
+        Receivers are yielded in the order they were connected. Receivers
+        connected to :data:`ANY` and to a specific sender are interleaved in
+        connection order. A receiver that is disconnected while this generator
+        is being consumed, for example by another receiver during
+        :meth:`send`, will not be yielded.
+
         :param sender: Yield receivers connected to this sender, in addition
             to those connected to :data:`ANY`.
+
+        .. versionchanged:: 1.10
+            Receivers are yielded in connection order rather than an
+            arbitrary order.
         """
         # TODO: test receivers_for(ANY)
         if not self.receivers:
@@ -339,15 +361,22 @@ class Signal:
 
         sender_id = make_id(sender)
 
-        if sender_id in self._by_sender:
-            ids = self._by_sender[ANY_ID] | self._by_sender[sender_id]
-        else:
-            ids = self._by_sender[ANY_ID].copy()
-
-        for receiver_id in ids:
+        # Iterate over a snapshot of the receiver ids, in connection order, so
+        # that connecting or disconnecting receivers while the generator is
+        # being consumed does not change the dict during iteration. The live
+        # mappings are consulted for each id, so a receiver disconnected in
+        # the meantime is skipped, and one connected in the meantime is not
+        # called until the next send.
+        for receiver_id in list(self.receivers):
             receiver = self.receivers.get(receiver_id)
 
             if receiver is None:
+                # Disconnected while iterating.
+                continue
+
+            senders = self._by_receiver.get(receiver_id)
+
+            if senders is None or (sender_id not in senders and ANY_ID not in senders):
                 continue
 
             if isinstance(receiver, weakref.ref):

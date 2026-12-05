@@ -3,6 +3,13 @@ Version 1.10.0
 
 Unreleased
 
+-   Receivers are called in the order they were connected, rather than an
+    arbitrary order. Receivers connected to ``ANY`` and to a specific sender
+    are interleaved in connection order. Reconnecting the same receiver does
+    not duplicate it or change its position, and disconnecting a receiver
+    while a send is in progress prevents its pending delivery.
+    ``Signal.set_class`` no longer affects dispatch order.
+
 
 Version 1.9.0
 -------------

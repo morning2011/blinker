@@ -498,3 +498,114 @@ def test_int_sender() -> None:
     assert count == 1
     sig.send(int("123456789"))  # Force different instance with same value.
     assert count == 2
+
+
+def test_receivers_called_in_connect_order() -> None:
+    """Receivers are called in connection order, with ANY and specific
+    senders interleaved, and the send result order matches.
+    """
+    sentinel = []
+
+    def make_receiver(key: str) -> c.Callable[..., str]:
+        def received(sender: t.Any) -> str:
+            sentinel.append(key)
+            return key
+
+        return received
+
+    sig = blinker.Signal()
+    a = make_receiver("a")
+    b = make_receiver("b")
+    c = make_receiver("c")
+    d = make_receiver("d")
+
+    sig.connect(a, weak=False)
+    sig.connect(b, sender="x", weak=False)
+    sig.connect(c, weak=False)
+    sig.connect(d, sender="x", weak=False)
+
+    results = sig.send("x")
+    assert sentinel == ["a", "b", "c", "d"]
+    assert [receiver for receiver, _ in results] == [a, b, c, d]
+    assert [value for _, value in results] == ["a", "b", "c", "d"]
+
+    # Receivers for other senders are not selected, order is preserved.
+    del sentinel[:]
+    sig.send("other")
+    assert sentinel == ["a", "c"]
+
+
+def test_reconnect_dedup_keeps_order() -> None:
+    """Reconnecting the same receiver does not call it twice and does not
+    change its position in the call order.
+    """
+    sentinel = []
+
+    def make_receiver(key: str) -> c.Callable[..., None]:
+        def received(sender: t.Any) -> None:
+            sentinel.append(key)
+
+        return received
+
+    sig = blinker.Signal()
+    a = make_receiver("a")
+    b = make_receiver("b")
+
+    sig.connect(a, weak=False)
+    sig.connect(b, weak=False)
+    sig.connect(a, weak=False)
+    sig.connect(a, sender="x", weak=False)
+
+    sig.send()
+    assert sentinel == ["a", "b"]
+
+    del sentinel[:]
+    sig.send("x")
+    assert sentinel == ["a", "b"]
+
+
+def test_disconnect_during_send() -> None:
+    """A receiver disconnected by another receiver during send is not called
+    in the current send nor in later sends.
+    """
+    sentinel = []
+    sig = blinker.Signal()
+
+    def second(sender: t.Any) -> None:
+        sentinel.append("second")
+
+    def first(sender: t.Any) -> None:
+        sentinel.append("first")
+        sig.disconnect(second)
+
+    sig.connect(first, weak=False)
+    sig.connect(second, weak=False)
+
+    sig.send()
+    assert sentinel == ["first"]
+
+    sig.send()
+    assert sentinel == ["first", "first"]
+
+
+def test_connect_during_send() -> None:
+    """A receiver connected by another receiver during send is not called in
+    the current send, but is called in later sends, in connection order.
+    """
+    sentinel = []
+    sig = blinker.Signal()
+
+    def late(sender: t.Any) -> None:
+        sentinel.append("late")
+
+    def first(sender: t.Any) -> None:
+        sentinel.append("first")
+        sig.connect(late, weak=False)
+
+    sig.connect(first, weak=False)
+
+    sig.send()
+    assert sentinel == ["first"]
+
+    sig.send()
+    assert sentinel == ["first", "first", "late"]

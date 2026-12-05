@@ -337,19 +337,27 @@ event loop the following example can be used:
 Call receivers in order of registration
 ---------------------------------------
 
-It can be advantageous to call a signal's receivers in the order they
-were registered. To achieve this the storage class for receivers should
-be changed from an (unordered) set to an ordered set,
+Receivers are called in the order they were connected to the signal.
+Receivers connected to :data:`~blinker.ANY` and to a specific sender are
+interleaved in connection order, so the set of receivers called for a given
+sender, and the order of their receipts, is predictable.
 
 .. code-block:: python
 
-    from blinker import Signal
-    from ordered_set import OrderedSet
+    sig.connect(first)
+    sig.connect(second, sender=obj)
+    sig.connect(third)
 
-    Signal.set_class = OrderedSet
+    sig.send(obj)  # calls first, second, third
 
-Please note that ``ordered_set`` is a PyPI package and is not
-installed with blinker.
+Connecting the same receiver again does not duplicate it or change its
+position. Disconnecting a receiver while a send is in progress prevents its
+pending delivery and all later deliveries.
+
+.. versionchanged:: 1.10
+    Previously, the call order was arbitrary and could only be influenced by
+    setting ``Signal.set_class`` to an ordered set implementation. That
+    attribute no longer affects dispatch order.
 
 
 API Documentation
